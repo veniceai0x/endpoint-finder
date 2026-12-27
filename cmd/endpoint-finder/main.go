@@ -26,7 +26,7 @@ func main() {
 	format := flag.String("format", "text", "output format: text or json")
 	out := flag.String("o", "", "write output to this file instead of stdout")
 	insecure := flag.Bool("k", false, "skip TLS certificate verification")
-	flag.Parse()
+	_ = flag.CommandLine.Parse(normalizeArgs(flag.CommandLine, os.Args[1:]))
 
 	target := *urlFlag
 	if target == "" && flag.NArg() > 0 {
@@ -112,4 +112,39 @@ func main() {
 		fmt.Println(string(output))
 	}
 	fmt.Fprintf(os.Stderr, "[+] Done: %d endpoints\n", len(eps))
+}
+
+// normalizeArgs moves positional arguments after all flags so flags work in
+// any position, e.g. "endpoint-finder example.com -format json".
+func normalizeArgs(fs *flag.FlagSet, args []string) []string {
+	var flags, pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			pos = append(pos, args[i+1:]...)
+			break
+		}
+		if strings.HasPrefix(a, "-") && a != "-" {
+			flags = append(flags, a)
+			name := strings.TrimLeft(a, "-")
+			if !strings.Contains(name, "=") && flagNeedsValue(fs, name) && i+1 < len(args) {
+				i++
+				flags = append(flags, args[i])
+			}
+			continue
+		}
+		pos = append(pos, a)
+	}
+	return append(flags, pos...)
+}
+
+func flagNeedsValue(fs *flag.FlagSet, name string) bool {
+	f := fs.Lookup(name)
+	if f == nil {
+		return false
+	}
+	if b, ok := f.Value.(interface{ IsBoolFlag() bool }); ok && b.IsBoolFlag() {
+		return false
+	}
+	return true
 }
