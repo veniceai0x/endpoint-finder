@@ -19,8 +19,8 @@ import (
 
 func main() {
 	urlFlag := flag.String("url", "", "target URL or domain")
-	maxPages := flag.Int("max-pages", 50, "maximum HTML pages to crawl")
-	maxJS := flag.Int("max-js", 30, "maximum JS bundles to analyze")
+	maxPages := flag.Int("max-pages", 100, "maximum HTML pages to crawl")
+	maxJS := flag.Int("max-js", 100, "maximum JS bundles to analyze")
 	maxDepth := flag.Int("max-depth", 3, "maximum link depth from the seed URL")
 	timeout := flag.Duration("timeout", 15*time.Second, "per-request timeout")
 	format := flag.String("format", "text", "output format: text or json")
@@ -63,6 +63,7 @@ func main() {
 	merged := map[string]*model.Endpoint{}
 	for _, p := range crawled.Pages {
 		model.Merge(merged, scan.AnalyzeHTML(p.URL, p.URL, p.Body))
+		model.Merge(merged, scan.AnalyzeJS(p.URL, p.URL, p.Body))
 	}
 	for _, j := range crawled.JS {
 		model.Merge(merged, scan.AnalyzeJS(j.URL, j.URL, j.Body))

@@ -55,6 +55,39 @@ func TestCrawl(t *testing.T) {
 	}
 }
 
+func TestCrawlFollowsJSImports(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<html><head><script src="/app.js"></script></head><body></body></html>`)
+	})
+	mux.HandleFunc("/app.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript")
+		fmt.Fprint(w, `import("/static/chunk.abc.js")`)
+	})
+	mux.HandleFunc("/static/chunk.abc.js", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/javascript")
+		fmt.Fprint(w, `axios.delete("/api/item")`)
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+
+	res, err := Crawl(srv.URL, Options{MaxPages: 10, MaxJS: 10, MaxDepth: 3, Client: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	js := map[string]bool{}
+	for _, f := range res.JS {
+		js[f.URL] = true
+	}
+	if !js[srv.URL+"/app.js"] {
+		t.Error("expected /app.js to be fetched")
+	}
+	if !js[srv.URL+"/static/chunk.abc.js"] {
+		t.Error("expected imported chunk /static/chunk.abc.js to be fetched recursively")
+	}
+}
+
 func TestCrawlRejectsBadSeed(t *testing.T) {
 	if _, err := Crawl("://bad", Options{}); err == nil {
 		t.Error("expected error for invalid seed")

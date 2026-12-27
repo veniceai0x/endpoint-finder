@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/veniceai0x/endpoint-finder/internal/scan"
 	"github.com/veniceai0x/endpoint-finder/internal/webutil"
 )
 
@@ -115,9 +116,17 @@ func Crawl(seed string, opts Options) (*Result, error) {
 			jsSeen[j.String()] = true
 			jsQueue = append(jsQueue, j)
 		}
+		for _, j := range scan.ExtractJSRefs(v.u.String(), body) {
+			if webutil.NormalizeHost(j.Hostname()) != host || jsSeen[j.String()] {
+				continue
+			}
+			jsSeen[j.String()] = true
+			jsQueue = append(jsQueue, j)
+		}
 	}
 
-	for _, j := range jsQueue {
+	for i := 0; i < len(jsQueue); i++ {
+		j := jsQueue[i]
 		if len(res.JS) >= opts.MaxJS {
 			break
 		}
@@ -126,6 +135,13 @@ func Crawl(seed string, opts Options) (*Result, error) {
 			continue
 		}
 		res.JS = append(res.JS, JSFile{URL: j.String(), Body: body})
+		for _, ref := range scan.ExtractJSRefs(j.String(), body) {
+			if webutil.NormalizeHost(ref.Hostname()) != host || jsSeen[ref.String()] {
+				continue
+			}
+			jsSeen[ref.String()] = true
+			jsQueue = append(jsQueue, ref)
+		}
 	}
 	return res, nil
 }
