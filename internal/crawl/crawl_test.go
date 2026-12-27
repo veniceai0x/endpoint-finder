@@ -88,6 +88,47 @@ func TestCrawlFollowsJSImports(t *testing.T) {
 	}
 }
 
+func TestCrawlRobotsAndSitemap(t *testing.T) {
+	mux := http.NewServeMux()
+	var srv *httptest.Server
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		fmt.Fprint(w, `<html><body>home</body></html>`)
+	})
+	mux.HandleFunc("/robots.txt", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain")
+		fmt.Fprintf(w, "User-agent: *\nDisallow: /admin\nSitemap: %s/sitemap.xml\n", srv.URL)
+	})
+	mux.HandleFunc("/sitemap.xml", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/xml")
+		fmt.Fprintf(w, `<urlset><url><loc>%s/hidden-page</loc></url></urlset>`, srv.URL)
+	})
+	srv = httptest.NewServer(mux)
+	defer srv.Close()
+
+	res, err := Crawl(srv.URL, Options{MaxPages: 10, MaxJS: 5, MaxDepth: 3, Client: srv.Client()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	locations := map[string]bool{}
+	for _, l := range res.Locations {
+		locations[l] = true
+	}
+	if !locations[srv.URL+"/admin"] {
+		t.Errorf("expected /admin from robots.txt Disallow in locations; got %v", res.Locations)
+	}
+	if !locations[srv.URL+"/hidden-page"] {
+		t.Errorf("expected /hidden-page from sitemap in locations; got %v", res.Locations)
+	}
+	pages := map[string]bool{}
+	for _, p := range res.Pages {
+		pages[p.URL] = true
+	}
+	if !pages[srv.URL+"/admin"] || !pages[srv.URL+"/hidden-page"] {
+		t.Errorf("expected discovered URLs to be crawled; got %v", pages)
+	}
+}
+
 func TestCrawlRejectsBadSeed(t *testing.T) {
 	if _, err := Crawl("://bad", Options{}); err == nil {
 		t.Error("expected error for invalid seed")

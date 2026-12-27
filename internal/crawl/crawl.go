@@ -49,8 +49,9 @@ type Options struct {
 
 // Result holds everything the crawler collected.
 type Result struct {
-	Pages []Page
-	JS    []JSFile
+	Pages     []Page
+	JS        []JSFile
+	Locations []string
 }
 
 type visit struct {
@@ -87,14 +88,43 @@ func Crawl(seed string, opts Options) (*Result, error) {
 	res := &Result{}
 	seen := map[string]bool{base.String(): true}
 	queue := []visit{{u: base}}
+	for _, p := range []string{"/robots.txt", "/sitemap.xml"} {
+		u := *base
+		u.Path = p
+		if !seen[u.String()] {
+			seen[u.String()] = true
+			queue = append(queue, visit{u: &u})
+		}
+	}
 	jsSeen := map[string]bool{}
+	locSeen := map[string]bool{}
 	var jsQueue []*url.URL
 
 	for len(queue) > 0 && len(res.Pages) < opts.MaxPages {
 		v := queue[0]
 		queue = queue[1:]
 		body, ctype, err := fetch(client, v.u.String(), maxHTMLBody)
-		if err != nil || !isHTML(ctype, body) {
+		if err != nil {
+			continue
+		}
+		if isUrlIndex(v.u.Path) {
+			for _, ref := range extractTextURLs(v.u, body) {
+				if webutil.NormalizeHost(ref.Hostname()) != host {
+					continue
+				}
+				ref.Fragment = ""
+				if !locSeen[ref.String()] {
+					locSeen[ref.String()] = true
+					res.Locations = append(res.Locations, ref.String())
+				}
+				if !seen[ref.String()] && !webutil.IsStaticPath(ref.Path) {
+					seen[ref.String()] = true
+					queue = append(queue, visit{u: ref, depth: v.depth})
+				}
+			}
+			continue
+		}
+		if !isHTML(ctype, body) {
 			continue
 		}
 		res.Pages = append(res.Pages, Page{URL: v.u.String(), Depth: v.depth, Body: body})
@@ -165,6 +195,39 @@ func fetch(client *http.Client, rawURL string, limit int64) ([]byte, string, err
 		return nil, "", err
 	}
 	return body, resp.Header.Get("Content-Type"), nil
+}
+
+var textURLRe = regexp.MustCompile(`https?://[^\s<>"']+`)
+
+// extractTextURLs pulls absolute and root-relative URLs out of a text
+// resource such as robots.txt or a sitemap.
+func extractTextURLs(base *url.URL, body []byte) []*url.URL {
+	var out []*url.URL
+	add := func(ref string) {
+		u, err := url.Parse(strings.TrimSpace(ref))
+		if err != nil {
+			return
+		}
+		out = append(out, base.ResolveReference(u))
+	}
+	for _, m := range textURLRe.FindAllString(string(body), -1) {
+		add(strings.TrimRight(m, ".,;)]}'\""))
+	}
+	for _, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if i := strings.Index(line, ":"); i >= 0 {
+			line = strings.TrimSpace(line[i+1:])
+		}
+		if strings.HasPrefix(line, "/") && !strings.HasPrefix(line, "//") {
+			add(line)
+		}
+	}
+	return out
+}
+
+func isUrlIndex(p string) bool {
+	l := strings.ToLower(p)
+	return strings.HasSuffix(l, "robots.txt") || strings.Contains(l, "sitemap") && strings.HasSuffix(l, ".xml")
 }
 
 func isHTML(ctype string, body []byte) bool {

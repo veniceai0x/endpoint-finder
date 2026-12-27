@@ -6,6 +6,9 @@ application by crawling its pages and analyzing its JavaScript bundles.
 Give it a domain or URL and it will:
 
 - Crawl same-host HTML pages, breadth-first, up to a configurable depth.
+- Discover hidden URLs from `robots.txt` (`Disallow`/`Allow`) and
+  `sitemap.xml` (including sitemap indexes) — they are reported as endpoints
+  and crawled.
 - Automatically discover **all** JavaScript bundles: `.js` references in page
   source (`src`, `href`, `modulepreload`) plus imports, dynamic `import()`,
   `require()`, and chunk URLs found inside other bundles — followed
@@ -15,17 +18,21 @@ Give it a domain or URL and it will:
   - absolute URLs and quoted route paths (`/api/...`),
   - HTTP methods — `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `TRACE`, `HEAD`,
     `OPTIONS` — from `axios.*` calls, `fetch(..., {method: ...})`,
-    `XMLHttpRequest.open("METHOD", ...)`, and generic client calls such as
-    `api.patch("...")`,
+    `XMLHttpRequest.open("METHOD", ...)`, generic client calls such as
+    `api.patch("...")`, and URL config objects (`{url: "/api/x", method: "POST"}`),
+  - URL config properties (`url:`, `uri:`, `endpoint:`, `route:`, `path:`, `api:`),
+  - header parameters (`setRequestHeader`, `headers: {...}`),
   - query parameters (`?id=`, `&token=`) with example values, path template
     params (`{id}`, `:id`), `FormData.append("field", ...)` names, and JSON
     request body keys (`JSON.stringify({...})`, axios payloads).
 
 Every parameter is reported with its **name**, an example **value** when
-available, its **location** (`query`, `path`, `form`, `body`), and a **hidden**
-flag for inputs not visible in the rendered page (e.g. `type="hidden"`).
+available, its **location** (`query`, `path`, `form`, `body`, `header`), and a
+**hidden** flag for inputs not visible in the rendered page (e.g.
+`type="hidden"`).
 - Parse HTML forms to recover their `action`, `method`, and input names,
-  including hidden fields.
+  including hidden fields, plus `data-*` endpoint attributes (`data-url`,
+  `data-endpoint`, `data-route`, ...).
 - Merge everything into a deduplicated, structured endpoint list and render it
   as a beautified text report or JSON.
 
@@ -227,12 +234,15 @@ POST   http://127.0.0.1:8377/api/signup   token=abc123(hidden),username   http:/
 - `internal/crawl` — same-host BFS crawler. Only links whose hostname matches
   the seed (ignoring a `www.` prefix) are followed; static assets are skipped.
   JS bundles are collected from page links and recursively from imports and
-  chunk references inside pages and other bundles. Response bodies are
-  size-capped.
+  chunk references inside pages and other bundles. `robots.txt` and
+  `sitemap.xml` are fetched and their same-host URLs are recorded as locations
+  and crawled. Response bodies are size-capped.
 - `internal/scan` — regex-based extraction from full page source and JS.
   References found via `axios`/`fetch`/`XMLHttpRequest.open`/client verb calls
-  keep their real HTTP method; other URLs and route strings default to `GET`.
-  Static asset paths and `node_modules` paths are filtered.
+  and URL config properties keep their real HTTP method; other URLs and route
+  strings default to `GET`. Static asset paths and `node_modules` paths are
+  filtered. HTML forms and `data-*` attributes yield endpoints, and header
+  parameters are collected from `setRequestHeader` and `headers` objects.
 - `internal/model` — endpoint types, dedup/merge by method+URL, sorting.
 - `internal/report` — indented JSON and a formatted text table.
 

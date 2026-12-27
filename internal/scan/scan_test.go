@@ -167,6 +167,78 @@ func TestAnalyzeJSSkipsClaimedRefs(t *testing.T) {
 	}
 }
 
+func TestAnalyzeJSUrlProperties(t *testing.T) {
+	js := `
+		const cfg = {url: "/api/config-login", method: "POST"};
+		const other = { uri: '/api/other' };
+	`
+	eps := AnalyzeJS("https://example.com/app.js", "https://example.com/app.js", []byte(js))
+	got := map[string][]string{}
+	for _, e := range eps {
+		got[e.Method+" "+e.Path] = paramNames(e.Parameters)
+	}
+	if _, ok := got["POST /api/config-login"]; !ok {
+		t.Errorf("missing POST /api/config-login; got %v", keys(got))
+	}
+	if _, ok := got["GET /api/other"]; !ok {
+		t.Errorf("missing GET /api/other; got %v", keys(got))
+	}
+}
+
+func TestAnalyzeJSHeaders(t *testing.T) {
+	js := `
+		xhr.setRequestHeader("X-API-Key", "k");
+		axios.get("/api/x", {headers: {Authorization: "Bearer t"}});
+	`
+	eps := AnalyzeJS("https://example.com/app.js", "https://example.com/app.js", []byte(js))
+	for _, e := range eps {
+		if e.Path != "/api/x" {
+			continue
+		}
+		headers := map[string]bool{}
+		for _, p := range e.Parameters {
+			if p.In == "header" {
+				headers[p.Name] = true
+			}
+		}
+		if !headers["X-API-Key"] || !headers["Authorization"] {
+			t.Errorf("header params missing; got %+v", e.Parameters)
+		}
+		return
+	}
+	t.Error("endpoint /api/x not found")
+}
+
+func TestAnalyzeJSTemplateLiteralPath(t *testing.T) {
+	eps := AnalyzeJS("https://example.com/app.js", "https://example.com/app.js", []byte("fetch(`/api/users/${id}`);"))
+	for _, e := range eps {
+		if e.Path != "/api/users/${id}" {
+			continue
+		}
+		for _, p := range e.Parameters {
+			if p.Name == "id" && p.In == "path" {
+				return
+			}
+		}
+		t.Errorf("template path param missing; got %+v", e.Parameters)
+		return
+	}
+	t.Error("template literal endpoint not found")
+}
+
+func TestEndpointFromURL(t *testing.T) {
+	e := EndpointFromURL("https://example.com/hidden?x=1", "robots.txt")
+	if e == nil {
+		t.Fatal("expected endpoint")
+	}
+	if e.Method != "GET" || e.Path != "/hidden" {
+		t.Errorf("unexpected endpoint: %+v", e)
+	}
+	if len(e.Parameters) != 1 || e.Parameters[0].Name != "x" || e.Parameters[0].Value != "1" || e.Parameters[0].In != "query" {
+		t.Errorf("query params not extracted: %+v", e.Parameters)
+	}
+}
+
 func TestExtractJSRefs(t *testing.T) {
 	body := []byte(`
 		import("/static/js/chunk.123.js");
@@ -232,6 +304,27 @@ func TestAnalyzeHTMLForms(t *testing.T) {
 	}
 	if strings.Join(get, ",") != "q" {
 		t.Errorf("fallback form params = %v, want [q]", get)
+	}
+}
+
+func TestAnalyzeHTMLDataAttributes(t *testing.T) {
+	html := `
+		<div data-url="/api/from-attr" data-endpoint='/api/other'></div>
+		<form action="/api/signup" method="post"><input name="a"></form>
+	`
+	page := "https://example.com/"
+	eps := AnalyzeHTML(page, page, []byte(html))
+	got := map[string]bool{}
+	for _, e := range eps {
+		got[e.Method+" "+e.Path] = true
+	}
+	for _, want := range []string{"GET /api/from-attr", "GET /api/other", "POST /api/signup"} {
+		if !got[want] {
+			t.Errorf("missing %s; got %v", want, got)
+		}
+	}
+	if got["GET /api/signup"] {
+		t.Error("form action should not be duplicated as a GET endpoint")
 	}
 }
 
