@@ -17,31 +17,147 @@ Give it a domain or URL and it will:
 
 Use it only on systems you are authorized to test.
 
-## Install
+## Setup
+
+### Prerequisites
+
+- Go **1.22 or later**. Verify with:
+
+  ```bash
+  go version
+  ```
+
+- No third-party dependencies — the standard library only.
+
+### Option 1: Build from source
 
 ```bash
+git clone https://github.com/veniceai0x/endpoint-finder.git
+cd endpoint-finder
 go build -o endpoint-finder ./cmd/endpoint-finder
 ```
 
-Requires Go 1.22+. No third-party dependencies.
+The binary is written to `./endpoint-finder`.
 
-## Usage
+### Option 2: Install with go install
 
 ```bash
-# Text report to stdout
+go install github.com/veniceai0x/endpoint-finder/cmd/endpoint-finder@main
+```
+
+The binary lands in your Go bin directory (`$(go env GOPATH)/bin`), which
+should already be on your `PATH`.
+
+### Verify the installation
+
+```bash
+./endpoint-finder -h
+# or, with go install:
+endpoint-finder -h
+```
+
+You should see the usage text and the full flag list.
+
+## Quick start
+
+```bash
+# Scan a target and print the text report to stdout
 ./endpoint-finder -url https://example.com
 
 # A bare domain works too (https:// is assumed)
 ./endpoint-finder example.com
 
-# JSON output to a file, deeper crawl
-./endpoint-finder -url https://example.com -format json -o report.json -max-pages 200 -max-depth 5
+# JSON report saved to a file, with a deeper crawl
+./endpoint-finder -url https://example.com -max-pages 200 -max-depth 5 -format json -o report.json
 
-# Self-signed TLS
+# Target with a self-signed TLS certificate
 ./endpoint-finder -url https://internal.example.com -k
 ```
 
-### Flags
+## Demo
+
+### 1. Scan a target
+
+```console
+$ ./endpoint-finder -url http://127.0.0.1:8377
+[*] Crawling http://127.0.0.1:8377 (max pages 50, max depth 3)
+[*] Crawled 2 pages, fetched 1 JS bundles
+[+] Done: 4 endpoints
+```
+
+Progress goes to stderr; the report itself goes to stdout.
+
+### 2. Text report
+
+```text
+endpoint-finder scan report
+====================================================================================================
+Target            : http://127.0.0.1:8377
+Pages crawled     : 2
+JS files analyzed : 1
+Endpoints found   : 4
+Generated at      : 2024-01-01T00:00:00Z
+
+Method summary
+----------------------------------------------------------------------------------------------------
+GET      2
+POST     2
+
+Endpoints
+----------------------------------------------------------------------------------------------------
+METHOD   URL                                                PARAMETERS                SOURCE
+----------------------------------------------------------------------------------------------------
+POST     http://127.0.0.1:8377/api/login                    avatar                    http://127.0.0.1:8377/static/app.js
+POST     http://127.0.0.1:8377/api/signup                   token,username            http://127.0.0.1:8377/
+GET      http://127.0.0.1:8377/api/users                    id                        http://127.0.0.1:8377/static/app.js
+GET      https://api.example.com/v1/items                   limit                     http://127.0.0.1:8377/static/app.js
+```
+
+How to read it:
+
+- **METHOD** — HTTP verb. Taken from `axios`/`fetch` calls when available,
+  otherwise `GET`.
+- **URL / PATH** — the full endpoint URL and its path.
+- **PARAMETERS** — query parameters, `FormData` fields, and form input names
+  (including hidden ones) discovered for that endpoint.
+- **SOURCE** — the page or JS bundle the endpoint was found in.
+
+### 3. JSON report
+
+```console
+$ ./endpoint-finder -url http://127.0.0.1:8377 -format json -o report.json
+[+] Report written to report.json
+```
+
+```json
+{
+  "target": "http://127.0.0.1:8377",
+  "pages_crawled": 2,
+  "js_files_analyzed": 1,
+  "endpoints": [
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:8377/api/signup",
+      "path": "/api/signup",
+      "parameters": ["token", "username"],
+      "sources": ["http://127.0.0.1:8377/"]
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:8377/api/users",
+      "path": "/api/users",
+      "parameters": ["id"],
+      "sources": ["http://127.0.0.1:8377/static/app.js"]
+    }
+  ],
+  "generated_at": "2024-01-01T00:00:00Z"
+}
+```
+
+The JSON structure is stable and easy to feed into other tooling
+(`jq`, scripts, CI jobs).
+
+## Flags
 
 | Flag         | Default          | Description                              |
 | ------------ | ---------------- | ---------------------------------------- |
@@ -54,52 +170,6 @@ Requires Go 1.22+. No third-party dependencies.
 | `-o`         |                  | Write output to a file instead of stdout |
 | `-k`         | `false`          | Skip TLS certificate verification        |
 
-## Output
-
-Text report:
-
-```text
-endpoint-finder scan report
-====================================================================================================
-Target            : https://example.com
-Pages crawled     : 12
-JS files analyzed : 4
-Endpoints found   : 3
-Generated at      : 2024-01-01T00:00:00Z
-
-Method summary
-----------------------------------------------------------------------------------------------------
-GET      2
-POST     1
-
-Endpoints
-----------------------------------------------------------------------------------------------------
-METHOD   URL                                                PARAMETERS                SOURCE
-----------------------------------------------------------------------------------------------------
-GET      https://example.com/api/users                      id,limit                  https://...
-POST     https://example.com/api/login                       user,pass                 https://...
-```
-
-JSON report:
-
-```json
-{
-  "target": "https://example.com",
-  "pages_crawled": 12,
-  "js_files_analyzed": 4,
-  "endpoints": [
-    {
-      "method": "GET",
-      "url": "https://example.com/api/users",
-      "path": "/api/users",
-      "parameters": ["id", "limit"],
-      "sources": ["https://example.com/static/app.js"]
-    }
-  ],
-  "generated_at": "2024-01-01T00:00:00Z"
-}
-```
-
 ## How it works
 
 - `internal/crawl` — same-host BFS crawler. Only links whose hostname matches
@@ -111,6 +181,15 @@ JSON report:
 - `internal/model` — endpoint types, dedup/merge by method+URL, sorting.
 - `internal/report` — indented JSON and a formatted text table.
 
+## Tests
+
+```bash
+go test ./...
+```
+
+CI (GitHub Actions) runs `go vet`, `go test`, and `go build` on every push and
+pull request.
+
 ## Limitations
 
 - Extraction is heuristic (regular expressions), not a full JS parser, so
@@ -118,9 +197,3 @@ JSON report:
 - Single-page apps that lazy-load chunks only after user interaction need a
   deeper crawl or additional entry points.
 - Findings are candidates for review, not confirmed vulnerabilities.
-
-## Tests
-
-```bash
-go test ./...
-```
