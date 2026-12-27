@@ -6,9 +6,17 @@ application by crawling its pages and analyzing its JavaScript bundles.
 Give it a domain or URL and it will:
 
 - Crawl same-host HTML pages, breadth-first, up to a configurable depth.
-- Fetch every referenced `.js` bundle and scan it line by line for:
+- Automatically discover **all** JavaScript bundles: `.js` references in page
+  source (`src`, `href`, `modulepreload`) plus imports, dynamic `import()`,
+  `require()`, and chunk URLs found inside other bundles — followed
+  recursively.
+- Scan **full page source** (including inline scripts) and every JS bundle
+  line by line for:
   - absolute URLs and quoted route paths (`/api/...`),
-  - HTTP methods from `axios.get/post/...` calls and `fetch(..., {method: ...})`,
+  - HTTP methods — `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `TRACE`, `HEAD`,
+    `OPTIONS` — from `axios.*` calls, `fetch(..., {method: ...})`,
+    `XMLHttpRequest.open("METHOD", ...)`, and generic client calls such as
+    `api.patch("...")`,
   - query parameters (`?id=`, `&token=`) and `FormData.append("field", ...)` names.
 - Parse HTML forms to recover their `action`, `method`, and input names,
   including hidden fields.
@@ -194,8 +202,8 @@ POST   http://127.0.0.1:8377/api/signup   token,username   http://127.0.0.1:8377
 | Flag         | Default          | Description                              |
 | ------------ | ---------------- | ---------------------------------------- |
 | `-url`       |                  | Target URL or domain (or positional arg) |
-| `-max-pages` | `50`             | Maximum HTML pages to crawl              |
-| `-max-js`    | `30`             | Maximum JS bundles to analyze            |
+| `-max-pages` | `100`            | Maximum HTML pages to crawl              |
+| `-max-js`    | `100`            | Maximum JS bundles to analyze            |
 | `-max-depth` | `3`              | Maximum link depth from the seed URL     |
 | `-timeout`   | `15s`            | Per-request timeout                      |
 | `-format`    | `text`           | Output format: `text` or `json`          |
@@ -205,11 +213,14 @@ POST   http://127.0.0.1:8377/api/signup   token,username   http://127.0.0.1:8377
 ## How it works
 
 - `internal/crawl` — same-host BFS crawler. Only links whose hostname matches
-  the seed (ignoring a `www.` prefix) are followed; static assets are skipped,
-  `.js` files are collected for analysis. Response bodies are size-capped.
-- `internal/scan` — regex-based extraction from JS and HTML. References found
-  via `axios`/`fetch` keep their real HTTP method; other URLs and route strings
-  default to `GET`. Static asset paths and `node_modules` paths are filtered.
+  the seed (ignoring a `www.` prefix) are followed; static assets are skipped.
+  JS bundles are collected from page links and recursively from imports and
+  chunk references inside pages and other bundles. Response bodies are
+  size-capped.
+- `internal/scan` — regex-based extraction from full page source and JS.
+  References found via `axios`/`fetch`/`XMLHttpRequest.open`/client verb calls
+  keep their real HTTP method; other URLs and route strings default to `GET`.
+  Static asset paths and `node_modules` paths are filtered.
 - `internal/model` — endpoint types, dedup/merge by method+URL, sorting.
 - `internal/report` — indented JSON and a formatted text table.
 
@@ -224,8 +235,10 @@ pull request.
 
 ## Limitations
 
-- Extraction is heuristic (regular expressions), not a full JS parser, so
-  heavily obfuscated or dynamically constructed URLs may be missed.
+- Extraction is heuristic (regular expressions), not a full JS parser. No
+  scanner can guarantee 100% coverage: heavily obfuscated code or URLs built
+  dynamically at runtime (string concatenation, encryption, runtime config)
+  may still be missed.
 - Single-page apps that lazy-load chunks only after user interaction need a
   deeper crawl or additional entry points.
 - Findings are candidates for review, not confirmed vulnerabilities.

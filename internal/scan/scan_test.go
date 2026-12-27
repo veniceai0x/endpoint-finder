@@ -63,6 +63,52 @@ func TestAnalyzeJSSkipsClaimedRefs(t *testing.T) {
 	}
 }
 
+func TestAnalyzeJSAllMethods(t *testing.T) {
+	js := `
+		xhr.open("DELETE", "/api/item/1");
+		xhr.open("TRACE", "/api/debug");
+		api.patch("/api/profile");
+		fetch("/api/trace", {method: "TRACE"});
+	`
+	base := "https://example.com/app.js"
+	eps := AnalyzeJS(base, base, []byte(js))
+	got := map[string][]string{}
+	for _, e := range eps {
+		got[e.Method+" "+e.Path] = e.Parameters
+	}
+	for _, want := range []string{"DELETE /api/item/1", "TRACE /api/debug", "PATCH /api/profile", "TRACE /api/trace"} {
+		if _, ok := got[want]; !ok {
+			t.Errorf("missing endpoint %s; got %v", want, keys(got))
+		}
+	}
+}
+
+func TestExtractJSRefs(t *testing.T) {
+	body := []byte(`
+		import("/static/js/chunk.123.js");
+		const l = require('./lazy.js');
+		const s = "https://cdn.example.com/lib.js";
+		const notJs = "/api/data";
+	`)
+	refs := ExtractJSRefs("https://example.com/static/app.js", body)
+	got := map[string]bool{}
+	for _, r := range refs {
+		got[r.String()] = true
+	}
+	for _, want := range []string{
+		"https://example.com/static/js/chunk.123.js",
+		"https://example.com/static/lazy.js",
+		"https://cdn.example.com/lib.js",
+	} {
+		if !got[want] {
+			t.Errorf("missing ref %s; got %v", want, got)
+		}
+	}
+	if got["https://example.com/api/data"] {
+		t.Error("non-JS reference should not be returned")
+	}
+}
+
 func TestAnalyzeHTMLForms(t *testing.T) {
 	html := `
 		<form action="/api/signup" method="post">

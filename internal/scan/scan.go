@@ -20,7 +20,10 @@ var (
 	routeRe  = regexp.MustCompile(quotes + `(/[A-Za-z0-9_./~%{}:-?=&]+)` + quotes)
 	axiosRe  = regexp.MustCompile(`(?i)\baxios\.(get|post|put|delete|patch|head|options)\s*\(\s*` + quotes + `(` + notQuotes + `+)` + quotes)
 	fetchRe  = regexp.MustCompile(`(?is)fetch\s*\(\s*` + quotes + `(` + notQuotes + `+)` + quotes + `([^)]*)\)`)
-	methodRe = regexp.MustCompile(`(?i)method\s*:\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS)` + quotes)
+	methodRe = regexp.MustCompile(`(?i)method\s*:\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)` + quotes)
+	xhrRe    = regexp.MustCompile(`(?i)\.open\(\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)` + quotes + `\s*,\s*` + quotes + `(` + notQuotes + `+)` + quotes)
+	verbRe   = regexp.MustCompile(`\.(get|post|put|delete|patch|head|options|trace)\(\s*` + quotes + `(` + notQuotes + `+)` + quotes)
+	jsRefRe  = regexp.MustCompile(quotes + `(` + notQuotes + `*\.js` + notQuotes + `*)` + quotes)
 	appendRe = regexp.MustCompile(`(?i)\.(?:append|set)\(\s*` + quotes + `([A-Za-z_][A-Za-z0-9_.~-]*)` + quotes)
 
 	formRe  = regexp.MustCompile(`(?is)<form\s*([^>]*)>(.*?)</form>`)
@@ -57,6 +60,18 @@ func AnalyzeJS(base, source string, body []byte) []model.Endpoint {
 		}
 		add(method, m[1])
 	}
+	for _, m := range xhrRe.FindAllStringSubmatch(content, -1) {
+		claimed[m[2]] = true
+		add(strings.ToUpper(m[1]), m[2])
+	}
+	for _, m := range verbRe.FindAllStringSubmatch(content, -1) {
+		ref := m[2]
+		if claimed[ref] || (!strings.HasPrefix(ref, "/") && !strings.Contains(ref, "://")) {
+			continue
+		}
+		claimed[ref] = true
+		add(strings.ToUpper(m[1]), ref)
+	}
 	for _, m := range absURLRe.FindAllString(content, -1) {
 		ref := strings.TrimRight(m, ".,;)]}'\"")
 		if !claimed[ref] {
@@ -87,6 +102,30 @@ func AnalyzeJS(base, source string, body []byte) []model.Endpoint {
 		}
 	}
 	return eps
+}
+
+// ExtractJSRefs returns the URLs of JavaScript files referenced from a
+// script or page body, such as static imports, dynamic imports, require
+// calls, and chunk URLs. Relative references are resolved against base.
+func ExtractJSRefs(base string, body []byte) []*url.URL {
+	b, err := url.Parse(base)
+	if err != nil {
+		return nil
+	}
+	var out []*url.URL
+	for _, m := range jsRefRe.FindAllStringSubmatch(string(body), -1) {
+		u, err := url.Parse(strings.TrimSpace(m[1]))
+		if err != nil {
+			continue
+		}
+		ru := b.ResolveReference(u)
+		if (ru.Scheme != "http" && ru.Scheme != "https") || ru.Host == "" {
+			continue
+		}
+		ru.Fragment = ""
+		out = append(out, ru)
+	}
+	return out
 }
 
 // AnalyzeHTML extracts endpoints from HTML forms, including hidden inputs,
