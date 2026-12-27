@@ -17,7 +17,7 @@ Give it a domain or URL and it will:
 
 Use it only on systems you are authorized to test.
 
-## Setup
+## Installation & setup
 
 ### Prerequisites
 
@@ -156,6 +156,38 @@ $ ./endpoint-finder -url http://127.0.0.1:8377 -format json -o report.json
 
 The JSON structure is stable and easy to feed into other tooling
 (`jq`, scripts, CI jobs).
+
+## Identifying endpoints and hidden parameters
+
+endpoint-finder answers three questions about a target:
+
+1. **Which API routes exist?** Every quoted path and absolute URL found in
+   pages and JS bundles becomes an endpoint entry.
+2. **Which HTTP method does each route use?** Methods are recovered from
+   `axios.get/post/...` calls and `fetch(..., {method: ...})`; everything
+   else defaults to `GET` so you can re-check it manually.
+3. **Which parameters are hidden?** Query parameters (`?id=`, `&token=`),
+   `FormData.append("field", ...)` names, and HTML form inputs — including
+   `type="hidden"` fields — are listed per endpoint.
+
+### Example: reading a finding
+
+```text
+POST   http://127.0.0.1:8377/api/signup   token,username   http://127.0.0.1:8377/
+```
+
+- `POST` — the form or JS call submits with POST.
+- `token` — a hidden input/parameter that is not visible in the rendered
+  form; worth reviewing.
+- `SOURCE` — the exact page or JS bundle the finding came from, so you can
+  verify it in the source.
+
+### Tips for better identification results
+
+- SPAs and large apps: raise coverage with `-max-pages 200 -max-depth 5`.
+- More JS chunks: raise `-max-js 100`.
+- Self-signed certificates: add `-k`.
+- Feed results into other tooling with `-format json -o report.json`.
 
 ## Flags
 
