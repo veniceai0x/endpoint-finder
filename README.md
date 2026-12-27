@@ -17,7 +17,13 @@ Give it a domain or URL and it will:
     `OPTIONS` — from `axios.*` calls, `fetch(..., {method: ...})`,
     `XMLHttpRequest.open("METHOD", ...)`, and generic client calls such as
     `api.patch("...")`,
-  - query parameters (`?id=`, `&token=`) and `FormData.append("field", ...)` names.
+  - query parameters (`?id=`, `&token=`) with example values, path template
+    params (`{id}`, `:id`), `FormData.append("field", ...)` names, and JSON
+    request body keys (`JSON.stringify({...})`, axios payloads).
+
+Every parameter is reported with its **name**, an example **value** when
+available, its **location** (`query`, `path`, `form`, `body`), and a **hidden**
+flag for inputs not visible in the rendered page (e.g. `type="hidden"`).
 - Parse HTML forms to recover their `action`, `method`, and input names,
   including hidden fields.
 - Merge everything into a deduplicated, structured endpoint list and render it
@@ -115,10 +121,9 @@ Endpoints
 ----------------------------------------------------------------------------------------------------
 METHOD   URL                                                PARAMETERS                SOURCE
 ----------------------------------------------------------------------------------------------------
-POST     http://127.0.0.1:8377/api/login                    avatar                    http://127.0.0.1:8377/static/app.js
-POST     http://127.0.0.1:8377/api/signup                   token,username            http://127.0.0.1:8377/
-GET      http://127.0.0.1:8377/api/users                    id                        http://127.0.0.1:8377/static/app.js
-GET      https://api.example.com/v1/items                   limit                     http://127.0.0.1:8377/static/app.js
+POST     http://127.0.0.1:8377/api/login                    user,pass                 http://127.0.0.1:8377/static/app.js
+POST     http://127.0.0.1:8377/api/signup                   token=abc123(hidden),username  http://127.0.0.1:8377/
+GET      http://127.0.0.1:8377/api/users/{id}               id,role=admin             http://127.0.0.1:8377/static/app.js
 ```
 
 How to read it:
@@ -126,8 +131,9 @@ How to read it:
 - **METHOD** — HTTP verb. Taken from `axios`/`fetch` calls when available,
   otherwise `GET`.
 - **URL / PATH** — the full endpoint URL and its path.
-- **PARAMETERS** — query parameters, `FormData` fields, and form input names
-  (including hidden ones) discovered for that endpoint.
+- **PARAMETERS** — every discovered parameter as `name=value`, with `(hidden)`
+  marking inputs not visible in the rendered page. Full details (location and
+  hidden flag) are in the JSON output.
 - **SOURCE** — the page or JS bundle the endpoint was found in.
 
 ### 3. JSON report
@@ -147,14 +153,20 @@ $ ./endpoint-finder -url http://127.0.0.1:8377 -format json -o report.json
       "method": "POST",
       "url": "http://127.0.0.1:8377/api/signup",
       "path": "/api/signup",
-      "parameters": ["token", "username"],
+      "parameters": [
+        {"name": "token", "value": "abc123", "in": "form", "hidden": true},
+        {"name": "username", "in": "form"}
+      ],
       "sources": ["http://127.0.0.1:8377/"]
     },
     {
       "method": "GET",
-      "url": "http://127.0.0.1:8377/api/users",
-      "path": "/api/users",
-      "parameters": ["id"],
+      "url": "http://127.0.0.1:8377/api/users/{id}",
+      "path": "/api/users/{id}",
+      "parameters": [
+        {"name": "id", "in": "path"},
+        {"name": "role", "value": "admin", "in": "query"}
+      ],
       "sources": ["http://127.0.0.1:8377/static/app.js"]
     }
   ],
@@ -181,7 +193,7 @@ endpoint-finder answers three questions about a target:
 ### Example: reading a finding
 
 ```text
-POST   http://127.0.0.1:8377/api/signup   token,username   http://127.0.0.1:8377/
+POST   http://127.0.0.1:8377/api/signup   token=abc123(hidden),username   http://127.0.0.1:8377/
 ```
 
 - `POST` — the form or JS call submits with POST.

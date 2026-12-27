@@ -20,11 +20,15 @@ var (
 	routeRe  = regexp.MustCompile(quotes + `(/[A-Za-z0-9_./~%{}:-?=&]+)` + quotes)
 	axiosRe  = regexp.MustCompile(`(?i)\baxios\.(get|post|put|delete|patch|head|options)\s*\(\s*` + quotes + `(` + notQuotes + `+)` + quotes)
 	fetchRe  = regexp.MustCompile(`(?is)fetch\s*\(\s*` + quotes + `(` + notQuotes + `+)` + quotes + `([^)]*)\)`)
-	methodRe = regexp.MustCompile(`(?i)method\s*:\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)` + quotes)
 	xhrRe    = regexp.MustCompile(`(?i)\.open\(\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)` + quotes + `\s*,\s*` + quotes + `(` + notQuotes + `+)` + quotes)
 	verbRe   = regexp.MustCompile(`\.(get|post|put|delete|patch|head|options|trace)\(\s*` + quotes + `(` + notQuotes + `+)` + quotes)
 	jsRefRe  = regexp.MustCompile(quotes + `(` + notQuotes + `*\.js` + notQuotes + `*)` + quotes)
+
+	methodRe = regexp.MustCompile(`(?i)method\s*:\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)` + quotes)
 	appendRe = regexp.MustCompile(`(?i)\.(?:append|set)\(\s*` + quotes + `([A-Za-z_][A-Za-z0-9_.~-]*)` + quotes)
+
+	stringifyRe = regexp.MustCompile(`JSON\.stringify\(\s*`)
+	bodyObjRe   = regexp.MustCompile(`\bbody\s*:\s*`)
 
 	formRe  = regexp.MustCompile(`(?is)<form\s*([^>]*)>(.*?)</form>`)
 	attrsRe = regexp.MustCompile(`(?i)([a-zA-Z][a-zA-Z0-9-]*)\s*=\s*` + quotes + `(` + notQuotes + `*)` + quotes)
@@ -42,45 +46,65 @@ func AnalyzeJS(base, source string, body []byte) []model.Endpoint {
 	content := string(body)
 	var eps []model.Endpoint
 	claimed := map[string]bool{}
-	add := func(method, ref string) {
+	add := func(method, ref string, extra []model.Parameter) {
 		if e := makeEndpoint(b, method, ref, source); e != nil {
+			e.Parameters = model.MergeParameters(e.Parameters, extra)
 			eps = append(eps, *e)
 		}
 	}
 
-	for _, m := range axiosRe.FindAllStringSubmatch(content, -1) {
-		claimed[m[2]] = true
-		add(strings.ToUpper(m[1]), m[2])
+	for _, mi := range axiosRe.FindAllStringSubmatchIndex(content, -1) {
+		method := strings.ToUpper(content[mi[2]:mi[3]])
+		ref := content[mi[4]:mi[5]]
+		claimed[ref] = true
+		var bodyParams []model.Parameter
+		switch method {
+		case "POST", "PUT", "PATCH":
+			bodyParams = objectParamsAfter(content, mi[1])
+		}
+		add(method, ref, bodyParams)
 	}
-	for _, m := range fetchRe.FindAllStringSubmatch(content, -1) {
-		claimed[m[1]] = true
+	for _, mi := range fetchRe.FindAllStringSubmatchIndex(content, -1) {
+		ref := content[mi[2]:mi[3]]
+		claimed[ref] = true
 		method := "GET"
-		if mm := methodRe.FindStringSubmatch(m[2]); mm != nil {
+		opts := content[mi[4]:mi[5]]
+		if mm := methodRe.FindStringSubmatch(opts); mm != nil {
 			method = strings.ToUpper(mm[1])
 		}
-		add(method, m[1])
+		var bodyParams []model.Parameter
+		for _, re := range []*regexp.Regexp{stringifyRe, bodyObjRe} {
+			for _, loc := range re.FindAllStringIndex(opts, -1) {
+				rest := strings.TrimLeft(content[mi[4]+loc[1]:], " \t\r\n")
+				if strings.HasPrefix(rest, "{") {
+					bodyParams = append(bodyParams, paramsFromKeys(objectKeys(rest))...)
+				}
+			}
+		}
+		add(method, ref, bodyParams)
 	}
-	for _, m := range xhrRe.FindAllStringSubmatch(content, -1) {
-		claimed[m[2]] = true
-		add(strings.ToUpper(m[1]), m[2])
+	for _, mi := range xhrRe.FindAllStringSubmatchIndex(content, -1) {
+		ref := content[mi[4]:mi[5]]
+		claimed[ref] = true
+		add(strings.ToUpper(content[mi[2]:mi[3]]), ref, nil)
 	}
-	for _, m := range verbRe.FindAllStringSubmatch(content, -1) {
-		ref := m[2]
+	for _, mi := range verbRe.FindAllStringSubmatchIndex(content, -1) {
+		ref := content[mi[4]:mi[5]]
 		if claimed[ref] || (!strings.HasPrefix(ref, "/") && !strings.Contains(ref, "://")) {
 			continue
 		}
 		claimed[ref] = true
-		add(strings.ToUpper(m[1]), ref)
+		add(strings.ToUpper(content[mi[2]:mi[3]]), ref, objectParamsAfter(content, mi[1]))
 	}
 	for _, m := range absURLRe.FindAllString(content, -1) {
 		ref := strings.TrimRight(m, ".,;)]}'\"")
 		if !claimed[ref] {
-			add("GET", ref)
+			add("GET", ref, nil)
 		}
 	}
 	for _, m := range routeRe.FindAllStringSubmatch(content, -1) {
 		if !claimed[m[1]] {
-			add("GET", m[1])
+			add("GET", m[1], nil)
 		}
 	}
 
@@ -93,11 +117,13 @@ func AnalyzeJS(base, source string, body []byte) []model.Endpoint {
 		for f := range fields {
 			fieldList = append(fieldList, f)
 		}
+		sort.Strings(fieldList)
+		formParams := paramsFromKeys(fieldList)
 		for i := range eps {
 			switch eps[i].Method {
 			case "GET", "HEAD", "OPTIONS":
 			default:
-				eps[i].Parameters = unionStrings(eps[i].Parameters, fieldList)
+				eps[i].Parameters = model.MergeParameters(eps[i].Parameters, formParams)
 			}
 		}
 	}
@@ -150,13 +176,19 @@ func AnalyzeHTML(pageURL, source string, body []byte) []model.Endpoint {
 		if e == nil {
 			continue
 		}
-		var names []string
+		var params []model.Parameter
 		for _, im := range inputRe.FindAllStringSubmatch(fm[2], -1) {
-			if n := parseAttrs(im[2])["name"]; n != "" {
-				names = append(names, n)
+			ia := parseAttrs(im[2])
+			if n := ia["name"]; n != "" {
+				params = append(params, model.Parameter{
+					Name:   n,
+					Value:  ia["value"],
+					In:     "form",
+					Hidden: strings.EqualFold(ia["type"], "hidden"),
+				})
 			}
 		}
-		e.Parameters = unionStrings(e.Parameters, names)
+		e.Parameters = model.MergeParameters(e.Parameters, params)
 		eps = append(eps, *e)
 	}
 	return eps
@@ -180,7 +212,7 @@ func makeEndpoint(base *url.URL, method, ref, source string) *model.Endpoint {
 	if ru.Host == "" {
 		return nil
 	}
-	params := queryKeys(u)
+	params := queryParams(u)
 	ru.Fragment = ""
 	ru.RawQuery = ""
 	p := ru.Path
@@ -190,9 +222,13 @@ func makeEndpoint(base *url.URL, method, ref, source string) *model.Endpoint {
 	if badRoute(p) {
 		return nil
 	}
+	params = append(params, pathParams(p)...)
+	raw := ru.String()
+	raw = strings.ReplaceAll(raw, "%7B", "{")
+	raw = strings.ReplaceAll(raw, "%7D", "}")
 	return &model.Endpoint{
 		Method:     method,
-		URL:        ru.String(),
+		URL:        raw,
 		Path:       p,
 		Parameters: params,
 		Sources:    []string{source},
@@ -209,20 +245,136 @@ func badRoute(p string) bool {
 	return webutil.IsStaticPath(p)
 }
 
-func queryKeys(u *url.URL) []string {
+func queryParams(u *url.URL) []model.Parameter {
 	if u == nil || u.RawQuery == "" {
 		return nil
 	}
-	set := map[string]bool{}
-	for k := range u.Query() {
-		set[k] = true
+	var out []model.Parameter
+	for k, vs := range u.Query() {
+		p := model.Parameter{Name: k, In: "query"}
+		if len(vs) > 0 {
+			p.Value = vs[0]
+		}
+		out = append(out, p)
 	}
-	out := make([]string, 0, len(set))
-	for k := range set {
-		out = append(out, k)
-	}
-	sort.Strings(out)
+	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
+}
+
+func pathParams(p string) []model.Parameter {
+	var out []model.Parameter
+	for _, seg := range strings.Split(p, "/") {
+		name := ""
+		switch {
+		case strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") && len(seg) > 2:
+			name = seg[1 : len(seg)-1]
+		case strings.HasPrefix(seg, ":") && len(seg) > 1:
+			name = seg[1:]
+		}
+		if name != "" {
+			out = append(out, model.Parameter{Name: name, In: "path"})
+		}
+	}
+	return out
+}
+
+// objectParamsAfter reads a request body object literal following a call of
+// the form client("url", {...}). It returns nil when no object literal
+// directly follows the URL argument.
+func objectParamsAfter(content string, pos int) []model.Parameter {
+	rest := strings.TrimLeft(content[pos:], " \t\r\n")
+	if !strings.HasPrefix(rest, ",") {
+		return nil
+	}
+	rest = strings.TrimLeft(rest[1:], " \t\r\n")
+	if !strings.HasPrefix(rest, "{") {
+		return nil
+	}
+	return paramsFromKeys(objectKeys(rest))
+}
+
+func paramsFromKeys(keys []string) []model.Parameter {
+	out := make([]model.Parameter, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, model.Parameter{Name: k, In: "body"})
+	}
+	return out
+}
+
+// objectKeys returns the top-level keys of the object literal starting at
+// s[0] == '{'. Braces, brackets, and strings are tracked so nested values
+// and commas inside them are ignored.
+func objectKeys(s string) []string {
+	if len(s) == 0 || s[0] != '{' {
+		return nil
+	}
+	var keys []string
+	depth := 0
+	var quote byte
+	escaped := false
+	expectKey := false
+	i := 0
+	for i < len(s) {
+		c := s[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if c == '\\' {
+				escaped = true
+			} else if c == quote {
+				quote = 0
+			}
+			i++
+			continue
+		}
+		if expectKey {
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n') {
+				i++
+			}
+			if i < len(s) && s[i] == '}' {
+				return keys
+			}
+			start := i
+			for i < len(s) && isKeyChar(s[i]) {
+				i++
+			}
+			key := s[start:i]
+			for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+				i++
+			}
+			expectKey = false
+			if key != "" && i < len(s) && s[i] == ':' {
+				keys = append(keys, key)
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '"', '\'', '`':
+			quote = c
+		case '{', '[':
+			depth++
+			if depth == 1 && c == '{' {
+				expectKey = true
+			}
+		case '}', ']':
+			depth--
+			if depth == 0 {
+				return keys
+			}
+		case ',':
+			if depth == 1 {
+				expectKey = true
+			}
+		}
+		i++
+	}
+	return keys
+}
+
+func isKeyChar(c byte) bool {
+	return c == '_' || c == '$' || c == '-' || c == '.' ||
+		c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9'
 }
 
 func parseAttrs(s string) map[string]string {
@@ -231,16 +383,4 @@ func parseAttrs(s string) map[string]string {
 		out[strings.ToLower(m[1])] = m[2]
 	}
 	return out
-}
-
-func unionStrings(a, b []string) []string {
-	out := append(append([]string(nil), a...), b...)
-	sort.Strings(out)
-	dedup := out[:0]
-	for i, s := range out {
-		if i == 0 || s != out[i-1] {
-			dedup = append(dedup, s)
-		}
-	}
-	return dedup
 }

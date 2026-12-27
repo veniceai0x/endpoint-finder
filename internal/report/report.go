@@ -40,17 +40,33 @@ func Text(r model.Result) string {
 
 	b.WriteString("\nEndpoints\n")
 	b.WriteString(strings.Repeat("-", 100) + "\n")
-	fmt.Fprintf(&b, "%-8s %-50s %-25s %s\n", "METHOD", "URL", "PARAMETERS", "SOURCE")
+	fmt.Fprintf(&b, "%-8s %-50s %-40s %s\n", "METHOD", "URL", "PARAMETERS", "SOURCE")
 	b.WriteString(strings.Repeat("-", 100) + "\n")
 	for _, e := range r.Endpoints {
-		fmt.Fprintf(&b, "%-8s %-50s %-25s %s\n",
+		fmt.Fprintf(&b, "%-8s %-50s %-40s %s\n",
 			e.Method,
 			truncate(e.URL, 50),
-			truncate(strings.Join(e.Parameters, ","), 25),
+			truncate(formatParams(e.Parameters), 40),
 			truncate(first(e.Sources), 40),
 		)
 	}
 	return b.String()
+}
+
+// formatParams renders parameters as name=value, marking hidden inputs.
+func formatParams(ps []model.Parameter) string {
+	parts := make([]string, 0, len(ps))
+	for _, p := range ps {
+		s := p.Name
+		if p.Value != "" {
+			s += "=" + p.Value
+		}
+		if p.Hidden {
+			s += "(hidden)"
+		}
+		parts = append(parts, s)
+	}
+	return strings.Join(parts, ",")
 }
 
 func truncate(s string, n int) string {
