@@ -17,18 +17,26 @@ const notQuotes = "[^\"'`]"
 
 var (
 	absURLRe = regexp.MustCompile(`https?://[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+`)
-	routeRe  = regexp.MustCompile(quotes + `(/[A-Za-z0-9_./~%{}:-?=&]+)` + quotes)
+	routeRe  = regexp.MustCompile(quotes + `(/[A-Za-z0-9_./~%{}:$?=&*-]+)` + quotes)
 	axiosRe  = regexp.MustCompile(`(?i)\baxios\.(get|post|put|delete|patch|head|options)\s*\(\s*` + quotes + `(` + notQuotes + `+)` + quotes)
 	fetchRe  = regexp.MustCompile(`(?is)fetch\s*\(\s*` + quotes + `(` + notQuotes + `+)` + quotes + `([^)]*)\)`)
 	xhrRe    = regexp.MustCompile(`(?i)\.open\(\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)` + quotes + `\s*,\s*` + quotes + `(` + notQuotes + `+)` + quotes)
 	verbRe   = regexp.MustCompile(`\.(get|post|put|delete|patch|head|options|trace)\(\s*` + quotes + `(` + notQuotes + `+)` + quotes)
 	jsRefRe  = regexp.MustCompile(quotes + `(` + notQuotes + `*\.js` + notQuotes + `*)` + quotes)
 
+	urlPropRe    = regexp.MustCompile(`(?i)\b(?:url|uri|endpoint|route|path|api)\s*:\s*` + quotes + `(` + notQuotes + `+)` + quotes)
+	setHeaderRe  = regexp.MustCompile(`(?i)\.setRequestHeader\(\s*` + quotes + `([A-Za-z_][A-Za-z0-9_.-]*)` + quotes)
+	headersObjRe = regexp.MustCompile(`(?i)\bheaders\s*:\s*`)
+
 	methodRe = regexp.MustCompile(`(?i)method\s*:\s*` + quotes + `(GET|POST|PUT|DELETE|PATCH|HEAD|OPTIONS|TRACE|CONNECT)` + quotes)
 	appendRe = regexp.MustCompile(`(?i)\.(?:append|set)\(\s*` + quotes + `([A-Za-z_][A-Za-z0-9_.~-]*)` + quotes)
 
 	stringifyRe = regexp.MustCompile(`JSON\.stringify\(\s*`)
 	bodyObjRe   = regexp.MustCompile(`\bbody\s*:\s*`)
+
+	attrURLRe   = regexp.MustCompile(`(?i)\b(?:action|formaction|data-[a-z0-9-]*(?:url|uri|endpoint|route|api|href)[a-z0-9-]*)\s*=\s*` + quotes + `(` + notQuotes + `+)` + quotes)
+	pathTplRe   = regexp.MustCompile(`\{([A-Za-z_][A-Za-z0-9_.]*)\}`)
+	pathColonRe = regexp.MustCompile(`(?:^|/):([A-Za-z_][A-Za-z0-9_]*)`)
 
 	formRe  = regexp.MustCompile(`(?is)<form\s*([^>]*)>(.*?)</form>`)
 	attrsRe = regexp.MustCompile(`(?i)([a-zA-Z][a-zA-Z0-9-]*)\s*=\s*` + quotes + `(` + notQuotes + `*)` + quotes)
@@ -96,6 +104,22 @@ func AnalyzeJS(base, source string, body []byte) []model.Endpoint {
 		claimed[ref] = true
 		add(strings.ToUpper(content[mi[2]:mi[3]]), ref, objectParamsAfter(content, mi[1]))
 	}
+	for _, mi := range urlPropRe.FindAllStringSubmatchIndex(content, -1) {
+		ref := content[mi[2]:mi[3]]
+		if claimed[ref] {
+			continue
+		}
+		claimed[ref] = true
+		method := "GET"
+		after := content[mi[1]:]
+		if len(after) > 300 {
+			after = after[:300]
+		}
+		if mm := methodRe.FindStringSubmatch(after); mm != nil {
+			method = strings.ToUpper(mm[1])
+		}
+		add(method, ref, nil)
+	}
 	for _, m := range absURLRe.FindAllString(content, -1) {
 		ref := strings.TrimRight(m, ".,;)]}'\"")
 		if !claimed[ref] {
@@ -125,6 +149,33 @@ func AnalyzeJS(base, source string, body []byte) []model.Endpoint {
 			default:
 				eps[i].Parameters = model.MergeParameters(eps[i].Parameters, formParams)
 			}
+		}
+	}
+
+	headerSet := map[string]bool{}
+	for _, m := range setHeaderRe.FindAllStringSubmatch(content, -1) {
+		headerSet[m[1]] = true
+	}
+	for _, loc := range headersObjRe.FindAllStringIndex(content, -1) {
+		rest := strings.TrimLeft(content[loc[1]:], " \t\r\n")
+		if strings.HasPrefix(rest, "{") {
+			for _, k := range objectKeys(rest) {
+				headerSet[k] = true
+			}
+		}
+	}
+	if len(headerSet) > 0 {
+		list := make([]string, 0, len(headerSet))
+		for h := range headerSet {
+			list = append(list, h)
+		}
+		sort.Strings(list)
+		headerParams := make([]model.Parameter, 0, len(list))
+		for _, h := range list {
+			headerParams = append(headerParams, model.Parameter{Name: h, In: "header"})
+		}
+		for i := range eps {
+			eps[i].Parameters = model.MergeParameters(eps[i].Parameters, headerParams)
 		}
 	}
 	return eps
@@ -162,6 +213,7 @@ func AnalyzeHTML(pageURL, source string, body []byte) []model.Endpoint {
 		return nil
 	}
 	var eps []model.Endpoint
+	claimed := map[string]bool{}
 	for _, fm := range formRe.FindAllStringSubmatch(string(body), -1) {
 		attrs := parseAttrs(fm[1])
 		method := "GET"
@@ -172,6 +224,7 @@ func AnalyzeHTML(pageURL, source string, body []byte) []model.Endpoint {
 		if action == "" {
 			action = pageURL
 		}
+		claimed[action] = true
 		e := makeEndpoint(base, method, action, source)
 		if e == nil {
 			continue
@@ -191,6 +244,15 @@ func AnalyzeHTML(pageURL, source string, body []byte) []model.Endpoint {
 		e.Parameters = model.MergeParameters(e.Parameters, params)
 		eps = append(eps, *e)
 	}
+	for _, m := range attrURLRe.FindAllStringSubmatch(string(body), -1) {
+		ref := m[1]
+		if claimed[ref] {
+			continue
+		}
+		if e := makeEndpoint(base, "GET", ref, source); e != nil {
+			eps = append(eps, *e)
+		}
+	}
 	return eps
 }
 
@@ -208,7 +270,10 @@ func makeEndpoint(base *url.URL, method, ref, source string) *model.Endpoint {
 	if u.Scheme != "" && u.Scheme != "http" && u.Scheme != "https" {
 		return nil
 	}
-	ru := base.ResolveReference(u)
+	ru := u
+	if base != nil {
+		ru = base.ResolveReference(u)
+	}
 	if ru.Host == "" {
 		return nil
 	}
@@ -233,6 +298,12 @@ func makeEndpoint(base *url.URL, method, ref, source string) *model.Endpoint {
 		Parameters: params,
 		Sources:    []string{source},
 	}
+}
+
+// EndpointFromURL builds a GET endpoint from an absolute URL discovered in
+// robots.txt, a sitemap, or another text resource.
+func EndpointFromURL(rawURL, source string) *model.Endpoint {
+	return makeEndpoint(nil, "GET", rawURL, source)
 }
 
 func badRoute(p string) bool {
@@ -262,18 +333,19 @@ func queryParams(u *url.URL) []model.Parameter {
 }
 
 func pathParams(p string) []model.Parameter {
+	seen := map[string]bool{}
 	var out []model.Parameter
-	for _, seg := range strings.Split(p, "/") {
-		name := ""
-		switch {
-		case strings.HasPrefix(seg, "{") && strings.HasSuffix(seg, "}") && len(seg) > 2:
-			name = seg[1 : len(seg)-1]
-		case strings.HasPrefix(seg, ":") && len(seg) > 1:
-			name = seg[1:]
-		}
-		if name != "" {
+	add := func(name string) {
+		if name != "" && !seen[name] {
+			seen[name] = true
 			out = append(out, model.Parameter{Name: name, In: "path"})
 		}
+	}
+	for _, m := range pathTplRe.FindAllStringSubmatch(p, -1) {
+		add(m[1])
+	}
+	for _, m := range pathColonRe.FindAllStringSubmatch(p, -1) {
+		add(m[1])
 	}
 	return out
 }

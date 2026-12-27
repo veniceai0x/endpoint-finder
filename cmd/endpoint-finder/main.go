@@ -68,6 +68,11 @@ func main() {
 	for _, j := range crawled.JS {
 		model.Merge(merged, scan.AnalyzeJS(j.URL, j.URL, j.Body))
 	}
+	for _, loc := range crawled.Locations {
+		if e := scan.EndpointFromURL(loc, "robots.txt/sitemap"); e != nil {
+			model.Merge(merged, []model.Endpoint{*e})
+		}
+	}
 	eps := make([]model.Endpoint, 0, len(merged))
 	for _, e := range merged {
 		eps = append(eps, *e)
